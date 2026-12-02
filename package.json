@@ -1,0 +1,12 @@
+{
+	"description": "Replique AGENT.OS sur OpenCode, brique mission-control (lecture seule).",
+	"dependencies": {
+		"fastify": "^5.12.5"
+	},
+	"name": "agentic-os-replica",
+	"scripts": {
+		"test": "node --test \"tests/*.test.js\""
+	},
+	"type": "module",
+	"version": "1.0.0"
+}

@@ -1,0 +1,408 @@
+openapi: 3.1.0
+info:
+  title: Pont AGENT.OS pour OpenCode
+  version: 1.0.0
+  description: >
+    Lecture seule de l'etat d'OpenCode, plus un kanban local. Aucune route
+    n'ecrit dans opencode.db. Ecoute sur la boucle locale uniquement.
+servers:
+  - url: http://127.0.0.1:7799
+    description: Pont local
+
+paths:
+  /health:
+    get:
+      operationId: lireSante
+      summary: Etat du pont et fraicheur des donnees
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, const: true }
+                  data:
+                    type: object
+                    required: [base, instantaneAgeSec, requetes, dureeMedianeMs]
+                    properties:
+                      base: { type: string }
+                      instantaneAgeSec: { type: integer, minimum: 0 }
+                      requetes: { type: integer, minimum: 0 }
+                      dureeMedianeMs: { type: number, minimum: 0 }
+                      modeRepli: { type: boolean }
+
+  /api/agents:
+    get:
+      operationId: listerAgents
+      summary: Agents connus, sessions et cout cumule
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, const: true }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [agent, sessions, cout]
+                      properties:
+                        agent: { type: string }
+                        sessions: { type: integer, minimum: 0 }
+                        cout: { type: number, minimum: 0 }
+                        derniereActivite: { type: string, format: date-time }
+
+  /api/sessions:
+    get:
+      operationId: listerSessions
+      summary: Sessions recentes
+      parameters:
+        - name: agent
+          in: query
+          schema: { type: string }
+        - name: limite
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, const: true }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Session' }
+        '400': { $ref: '#/components/responses/Validation' }
+
+  /api/sessions/{id}:
+    get:
+      operationId: lireSession
+      summary: Detail d'une session
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, const: true }
+                  data: { $ref: '#/components/schemas/Session' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /api/conso:
+    get:
+      operationId: lireConsommation
+      summary: Cout par agent, par modele et par jour
+      parameters:
+        - name: depuis
+          in: query
+          schema: { type: string, format: date }
+        - name: jusqu
+          in: query
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, const: true }
+                  data:
+                    type: object
+                    required: [totaux, parAgent, parModele, parJour]
+                    properties:
+                      totaux: { $ref: '#/components/schemas/Totaux' }
+                      parAgent:
+                        type: array
+                        items: { $ref: '#/components/schemas/LigneConso' }
+                      parModele:
+                        type: array
+                        items: { $ref: '#/components/schemas/LigneConso' }
+                      parJour:
+                        type: array
+                        items: { $ref: '#/components/schemas/LigneConso' }
+        '400': { $ref: '#/components/responses/Validation' }
+
+  /api/cartes:
+    get:
+      operationId: listerCartes
+      summary: Kanban groupe par etat
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, const: true }
+                  data:
+                    type: object
+                    required: [backlog, running, review, done]
+                    properties:
+                      backlog: { type: array, items: { $ref: '#/components/schemas/Carte' } }
+                      running: { type: array, items: { $ref: '#/components/schemas/Carte' } }
+                      review: { type: array, items: { $ref: '#/components/schemas/Carte' } }
+                      done: { type: array, items: { $ref: '#/components/schemas/Carte' } }
+    post:
+      operationId: creerCarte
+      summary: Creer une carte en Backlog
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [titre]
+              properties:
+                titre: { type: string, minLength: 3, maxLength: 200 }
+                description: { type: string, maxLength: 5000 }
+                priorite: { type: string, enum: [low, normal, high, urgent] }
+                agent: { type: string, maxLength: 80 }
+                skill: { type: string, maxLength: 80 }
+                budgetTokens: { type: integer, minimum: 1 }
+      responses:
+        '201':
+          description: Cree
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, const: true }
+                  data: { $ref: '#/components/schemas/Carte' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '429': { $ref: '#/components/responses/Limite' }
+
+  /api/cartes/{id}:
+    patch:
+      operationId: modifierCarte
+      summary: Modifier une carte sans changer son etat
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                titre: { type: string, minLength: 3, maxLength: 200 }
+                description: { type: string, maxLength: 5000 }
+                priorite: { type: string, enum: [low, normal, high, urgent] }
+                agent: { type: [string, 'null'], maxLength: 80 }
+                skill: { type: [string, 'null'], maxLength: 80 }
+                budgetTokens: { type: [integer, 'null'], minimum: 1 }
+      responses:
+        '200':
+          description: Modifiee
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, const: true }
+                  data: { $ref: '#/components/schemas/Carte' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+  /api/cartes/{id}/transition:
+    post:
+      operationId: deplacerCarte
+      summary: Deplacer une carte selon le graphe de transitions autorisees
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [vers, acteur]
+              properties:
+                vers: { type: string, enum: [backlog, running, review, done] }
+                acteur: { type: string, enum: [humain, agent] }
+                motif: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Deplacee
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, const: true }
+                  data: { $ref: '#/components/schemas/Carte' }
+        '400': { $ref: '#/components/responses/Validation' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+        '409':
+          description: Transition refusee
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, errors]
+                properties:
+                  ok: { type: boolean, const: false }
+                  errors: { type: array, items: { type: string } }
+                  code: { type: string, const: transition_refusee }
+                  de: { type: string }
+                  autorisees: { type: array, items: { type: string } }
+        '429': { $ref: '#/components/responses/Limite' }
+
+  /api/cartes/{id}/historique:
+    get:
+      operationId: lireHistorique
+      summary: Transitions horodatees d'une carte
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, const: true }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Transition' }
+        '404': { $ref: '#/components/responses/Introuvable' }
+
+components:
+  schemas:
+    Session:
+      type: object
+      required: [id, agent, debut, cout]
+      properties:
+        id: { type: string }
+        parentId: { type: [string, 'null'] }
+        titre: { type: string }
+        agent: { type: string }
+        modele: { type: string }
+        fournisseur: { type: string }
+        debut: { type: string, format: date-time }
+        fin: { type: string, format: date-time }
+        cout: { type: number, minimum: 0 }
+        tokens:
+          type: object
+          required: [entree, sortie, cacheLu]
+          properties:
+            entree: { type: integer, minimum: 0 }
+            sortie: { type: integer, minimum: 0 }
+            cacheLu: { type: integer, minimum: 0 }
+    Totaux:
+      type: object
+      required: [sessions, cout, tokensEntree, tokensSortie, cacheLu]
+      properties:
+        sessions: { type: integer, minimum: 0 }
+        cout: { type: number, minimum: 0 }
+        tokensEntree: { type: integer, minimum: 0 }
+        tokensSortie: { type: integer, minimum: 0 }
+        cacheLu: { type: integer, minimum: 0 }
+    LigneConso:
+      type: object
+      required: [cle, sessions, cout]
+      properties:
+        cle: { type: string }
+        sessions: { type: integer, minimum: 0 }
+        cout: { type: number, minimum: 0 }
+        tokensEntree: { type: integer, minimum: 0 }
+        tokensSortie: { type: integer, minimum: 0 }
+        cacheLu: { type: integer, minimum: 0 }
+    Carte:
+      type: object
+      required: [id, titre, etat, priorite, creeLe, majLe]
+      properties:
+        id: { type: string }
+        titre: { type: string }
+        description: { type: string }
+        etat: { type: string, enum: [backlog, running, review, done] }
+        priorite: { type: string, enum: [low, normal, high, urgent] }
+        agent: { type: [string, 'null'] }
+        skill: { type: [string, 'null'] }
+        budgetTokens: { type: [integer, 'null'] }
+        sessionId: { type: [string, 'null'] }
+        position: { type: integer }
+        creeLe: { type: string, format: date-time }
+        majLe: { type: string, format: date-time }
+    Transition:
+      type: object
+      required: [de, vers, acteur, horodate]
+      properties:
+        de: { type: string }
+        vers: { type: string }
+        acteur: { type: string, enum: [humain, agent] }
+        motif: { type: [string, 'null'] }
+        horodate: { type: string, format: date-time }
+
+  responses:
+    Validation:
+      description: Entree invalide
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok, errors]
+            properties:
+              ok: { type: boolean, const: false }
+              errors: { type: array, items: { type: string } }
+    Introuvable:
+      description: Ressource inconnue
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok, errors]
+            properties:
+              ok: { type: boolean, const: false }
+              errors: { type: array, items: { type: string } }
+    Limite:
+      description: Limite de requetes atteinte
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [ok, errors]
+            properties:
+              ok: { type: boolean, const: false }
+              errors: { type: array, items: { type: string } }

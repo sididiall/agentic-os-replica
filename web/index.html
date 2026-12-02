@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Poste de supervision OpenCode</title>
+<style>
+:root { color-scheme: light; --bord: #6b7280; --fond: #f8fafc; --carte: #fff; --accent: #1d4ed8; }
+* { box-sizing: border-box; }
+html { font-size: 100%; }
+body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--fond); color: #111827; line-height: 1.45; }
+header.bandeau { padding: 1rem; border-bottom: 2px solid var(--bord); }
+header.bandeau p { margin: .25rem 0; }
+.alert { padding: .75rem 1rem; border: 2px solid var(--bord); margin: .75rem 1rem 0; }
+.alert.perime { border-style: dashed; }
+main { padding: 1rem; display: grid; gap: 1rem; }
+section.boite { background: var(--carte); border: 1px solid var(--bord); padding: 1rem; }
+h1 { font-size: 1.25rem; margin: 0 0 .5rem; }
+h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
+.kanban { display: grid; gap: 1rem; grid-template-columns: 1fr; }
+.colonne { border: 2px solid var(--bord); padding: .75rem; }
+.colonne[data-etat="backlog"] { border-top: .4rem solid #6b7280; }
+.colonne[data-etat="running"] { border-top: .4rem double #1d4ed8; }
+.colonne[data-etat="review"] { border-top: .4rem dotted #b45309; }
+.colonne[data-etat="done"] { border-top: .4rem solid #15803d; }
+.carte { border: 1px solid var(--bord); padding: .75rem; margin: .5rem 0; background: var(--carte); }
+.carte p { margin: .25rem 0; }
+.etiquette { display: inline-block; border: 1px solid var(--bord); padding: .1rem .5rem; margin-right: .25rem; }
+button, select { min-height: 44px; min-width: 44px; font: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid var(--bord); padding: .4rem .6rem; }
+td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.defilant { overflow-x: auto; }
+.erreur { border: 2px solid #b91c1c; padding: 1rem; margin: 1rem; }
+@media (min-width: 48rem) { .kanban { grid-template-columns: 1fr 1fr; } }
+@media (min-width: 64rem) {
+  .kanban { grid-template-columns: repeat(4, 1fr); }
+  .rangee { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+}
+</style>
+</head>
+<body>
+<header class="bandeau" aria-label="Résumé">
+  <h1>Poste de supervision OpenCode</h1>
+  <p id="bandeau">chargement</p>
+  <p id="instantane">chargement</p>
+  <div id="avertissement" role="status"></div>
+</header>
+<main>
+  <section class="boite" aria-label="Kanban">
+    <h2>Kanban</h2>
+    <p id="kanban-etat">chargement</p>
+    <div class="kanban" id="kanban"></div>
+  </section>
+  <div class="rangee">
+    <section class="boite" aria-label="Inspecteur agent">
+      <h2>Inspecteur</h2>
+      <p id="inspecteur-etat">choisissez un agent dans la consommation</p>
+      <div id="inspecteur"></div>
+    </section>
+    <section class="boite" aria-label="Sessions récentes">
+      <h2>Sessions récentes</h2>
+      <p id="sessions-etat">chargement</p>
+      <div class="defilant"><table id="sessions"><caption>Sessions triées par mise à jour, agent, modèle, coût</caption></table></div>
+    </section>
+  </div>
+  <section class="boite" aria-label="Consommation">
+    <h2>Consommation</h2>
+    <p id="conso-etat">chargement</p>
+    <h3>Par agent</h3>
+    <div class="defilant"><table id="par-agent"><caption>Coût par agent, jetons entrée, sortie, cache lu</caption></table></div>
+    <h3>Par modèle</h3>
+    <div class="defilant"><table id="par-modele"><caption>Coût par modèle, sessions</caption></table></div>
+    <h3>Par jour</h3>
+    <div class="defilant"><table id="par-jour"><caption>Coût par jour, sessions</caption></table></div>
+  </section>
+</main>
+<div id="panne"></div>
+<script>
+"use strict";
+const etats = ["backlog", "running", "review", "done"];
+const symboles = { backlog: "○", running: "▶", review: "◆", done: "■" };
+let agentChoisi = null;
+
+function texte(id, message) { document.getElementById(id).textContent = message; }
+
+function panne(message) {
+  const zone = document.getElementById("panne");
+  zone.innerHTML = "";
+  const cadre = document.createElement("div");
+  cadre.className = "erreur";
+  cadre.setAttribute("role", "alert");
+  const ligne = document.createElement("p");
+  ligne.textContent = message;
+  const bouton = document.createElement("button");
+  bouton.textContent = "réessayer";
+  bouton.addEventListener("click", charger);
+  cadre.append(ligne, bouton);
+  zone.append(cadre);
+}
+
+async function lire(url) {
+  const res = await fetch(url, { headers: { accept: "application/json" } });
+  const corps = await res.json();
+  if (!res.ok || corps.ok !== true) {
+    const detail = (corps.errors || []).join(" ");
+    throw new Error(detail || ("requête refusée (" + res.status + ")"));
+  }
+  return corps.data;
+}
+
+function dateLisible(iso) {
+  if (!iso) return "date inconnue";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "date inconnue" : d.toLocaleString("fr-FR");
+}
+
+// Age de l'instantane en francais lisible : le bandeau affiche un age, jamais
+// une date inventee quand la source ne fournit que l'ecart.
+function ageLisible(secondes) {
+  const s = Number(secondes);
+  if (!Number.isFinite(s) || s < 0) return null;
+  if (s < 60) return "moins d'une minute";
+  const minutes = Math.round(s / 60);
+  if (minutes < 60) return minutes + (minutes === 1 ? " minute" : " minutes");
+  const heures = Math.round(minutes / 60);
+  return heures + (heures === 1 ? " heure" : " heures");
+}
+
+// Accord simple : jamais de « 1 session(s) » a l'ecran.
+function compte(n, singulier, pluriel) {
+  return n + " " + (n === 1 ? singulier : pluriel);
+}
+
+function ligneTableau(table, entetes, lignes) {
+  table.innerHTML = "";
+  const ent = document.createElement("tr");
+  for (const h of entetes) {
+    const c = document.createElement("th");
+    c.textContent = h.libelle;
+    table.append(ent);
+    ent.append(c);
+  }
+  for (const l of lignes) {
+    const tr = document.createElement("tr");
+    for (const h of entetes) {
+      const td = document.createElement("td");
+      td.textContent = l[h.cle];
+      if (h.num) td.className = "num";
+      tr.append(td);
+    }
+    table.append(tr);
+  }
+}
+
+function rendreKanban(groupes) {
+  const zone = document.getElementById("kanban");
+  zone.innerHTML = "";
+  let total = 0;
+  for (const etat of etats) {
+    const cartes = groupes[etat] || [];
+    total += cartes.length;
+    const col = document.createElement("div");
+    col.className = "colonne";
+    col.dataset.etat = etat;
+    const titre = document.createElement("h3");
+    const budget = cartes.reduce((s, c) => s + (c.budgetTokens || 0), 0);
+    titre.textContent = symboles[etat] + " " + etat + " (" + cartes.length + ", budget " + budget + ")";
+    col.append(titre);
+    if (cartes.length === 0) {
+      const vide = document.createElement("p");
+      vide.textContent = "aucune carte";
+      col.append(vide);
+    }
+    for (const carte of cartes) {
+      const f = document.createElement("div");
+      f.className = "carte";
+      const nom = document.createElement("p");
+      nom.textContent = carte.titre;
+      const meta = document.createElement("p");
+      const agent = document.createElement("span");
+      agent.className = "etiquette";
+      agent.textContent = "agent : " + (carte.agent || "non assigné");
+      const prio = document.createElement("span");
+      prio.className = "etiquette";
+      prio.textContent = "priorité : " + carte.priorite;
+      const jetons = document.createElement("span");
+      jetons.className = "etiquette";
+      jetons.textContent = carte.budgetTokens ? "budget : " + carte.budgetTokens + " jetons" : "budget : non renseigné";
+      meta.append(agent, prio, jetons);
+      const choix = document.createElement("select");
+      choix.setAttribute("aria-label", "Déplacer " + carte.titre + " vers");
+      for (const e of etats) {
+        const opt = document.createElement("option");
+        opt.value = e;
+        opt.textContent = symboles[e] + " " + e;
+        if (e === carte.etat) opt.selected = true;
+        choix.append(opt);
+      }
+      const bouton = document.createElement("button");
+      bouton.textContent = "déplacer";
+      bouton.addEventListener("click", async () => {
+        bouton.disabled = true;
+        try {
+          await fetch("/api/cartes/" + carte.id + "/transition", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ vers: choix.value, acteur: "humain" }),
+          }).then(async (r) => {
+            const corps = await r.json();
+            if (!r.ok || corps.ok !== true) throw new Error((corps.errors || []).join(" "));
+          });
+          await charger();
+        } catch (err) {
+          panne(String(err.message || err));
+        } finally {
+          bouton.disabled = false;
+        }
+      });
+      f.append(nom, meta, choix, bouton);
+      col.append(f);
+    }
+    zone.append(col);
+  }
+  texte("kanban-etat", total === 0 ? "aucune carte" : total + " carte(s) au kanban");
+}
+
+function rendreInspecteur(agents, sessions) {
+  const zone = document.getElementById("inspecteur");
+  zone.innerHTML = "";
+  const agent = agents.find((a) => a.agent === agentChoisi);
+  if (!agent) {
+    texte("inspecteur-etat", "agent sans session");
+    return;
+  }
+  texte("inspecteur-etat", "agent : " + agent.agent);
+  const resume = document.createElement("p");
+  resume.textContent = compte(agent.sessions, "session", "sessions") + ", coût " + agent.cout + " $, dernière activité " + dateLisible(agent.derniereActivite);
+  zone.append(resume);
+  const recentes = sessions.filter((s) => s.agent === agent.agent).slice(0, 5);
+  const liste = document.createElement("ul");
+  for (const s of recentes) {
+    const li = document.createElement("li");
+    li.textContent = (s.titre || s.id) + " — " + s.modele + " — " + s.cout + " $";
+    liste.append(li);
+  }
+  zone.append(liste);
+}
+
+async function charger() {
+  document.getElementById("panne").innerHTML = "";
+  texte("bandeau", "chargement");
+  try {
+    const sante = await lire("/health");
+    const agents = await lire("/api/agents");
+    const cartes = await lire("/api/cartes");
+    const conso = await lire("/api/conso");
+    const sessions = await lire("/api/sessions?limite=50");
+    const sessionsN = conso.totaux.sessions;
+    texte("bandeau", sessionsN === 0 ? "aucune session enregistrée" : sessionsN + " sessions, coût " + conso.totaux.cout + " $");
+    const age = ageLisible(sante.instantaneAgeSec);
+    texte("instantane", age === null ? "instantané sans horodatage — voir santé" : "dernier instantané il y a " + age);
+    const averti = document.getElementById("avertissement");
+    averti.innerHTML = "";
+    if (sante.modeRepli) {
+      const p = document.createElement("p");
+      p.className = "alert";
+      p.textContent = "mode repli : les chiffres viennent d'un instantané, retard possible de 5 minutes";
+      averti.append(p);
+    }
+    if (sante.instantaneAgeSec > 300) {
+      const p = document.createElement("p");
+      p.className = "alert perime";
+      p.textContent = "données périmées : instantané vieux de " + sante.instantaneAgeSec + " secondes";
+      averti.append(p);
+    }
+    rendreKanban(cartes);
+    ligneTableau(document.getElementById("par-agent"),
+      [{ libelle: "agent", cle: "cle" }, { libelle: "sessions", cle: "sessions", num: true }, { libelle: "coût $", cle: "cout", num: true }, { libelle: "entrée", cle: "tokensEntree", num: true }, { libelle: "sortie", cle: "tokensSortie", num: true }, { libelle: "cache lu", cle: "cacheLu", num: true }],
+      conso.parAgent);
+    ligneTableau(document.getElementById("par-modele"),
+      [{ libelle: "modèle", cle: "cle" }, { libelle: "sessions", cle: "sessions", num: true }, { libelle: "coût $", cle: "cout", num: true }],
+      conso.parModele);
+    ligneTableau(document.getElementById("par-jour"),
+      [{ libelle: "jour", cle: "cle" }, { libelle: "sessions", cle: "sessions", num: true }, { libelle: "coût $", cle: "cout", num: true }],
+      conso.parJour);
+    texte("conso-etat", conso.parJour.length === 0 ? "période sans donnée" : conso.parAgent.length + " agent(s) ventilé(s)");
+    if (!agentChoisi && agents.length > 0) agentChoisi = agents[0].agent;
+    document.getElementById("par-agent").addEventListener("click", (e) => {
+      const tr = e.target.closest("tr");
+      if (tr && tr.firstChild) {
+        agentChoisi = tr.firstChild.textContent;
+        rendreInspecteur(agents, sessions);
+      }
+    }, { once: true });
+    rendreInspecteur(agents, sessions);
+    ligneTableau(document.getElementById("sessions"),
+      [{ libelle: "titre", cle: "titre" }, { libelle: "agent", cle: "agent" }, { libelle: "modèle", cle: "modele" }, { libelle: "coût $", cle: "cout", num: true }],
+      sessions);
+    texte("sessions-etat", sessions.length === 0 ? "aucune session enregistrée" : compte(sessions.length, "session récente", "sessions récentes"));
+  } catch (err) {
+    texte("bandeau", "données indisponibles");
+    panne("données indisponibles : " + err.message);
+  }
+}
+
+charger();
+</script>
+</body>
+</html>

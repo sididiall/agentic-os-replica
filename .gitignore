@@ -1,0 +1,9 @@
+node_modules/
+data/*.db
+data/*.db-journal
+data/*.db-wal
+.env
+.env.*
+shots/
+thoughts/
+*.log
